@@ -52,3 +52,9 @@ Run python -m pytest tests/test_workspace.py -v, then the original full suite.
 The workspace tests execute the actual CLI, exercise loopback HTTP, reject
 invalid selections and CSRF, measure two classifiers, compare native results,
 export evidence, reopen stored data and exercise timeout/cancellation.
+
+For actual browser acceptance on the bundled public demonstration only, install
+Playwright 1.56.0 as a test dependency, install its Chromium browser, and run
+`python tests/workspace_browser.py`. The PR browser workflow captures five
+screenshots and a real evaluation evidence ZIP as a CI artefact. The mobile
+viewport is emulated; it does not establish Android device installation.

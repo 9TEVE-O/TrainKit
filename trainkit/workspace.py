@@ -44,6 +44,15 @@ def formatted(value):
     return esc(json.dumps(value, indent=2, ensure_ascii=False))
 
 
+def metric_meter(name, value):
+    """Use a 0–1 scale only for metrics with that documented range."""
+    if name not in ("accuracy", "f1", "precision", "recall", "bleu", "rouge"):
+        return ""
+    if not isinstance(value, (float, int)) or not math.isfinite(value) or not 0 <= value <= 1:
+        return ""
+    return '<meter min="0" max="1" value="%.12g" aria-label="%s"></meter>' % (value, esc(name))
+
+
 class Workspace:
     def __init__(self, root, scripts):
         if os.name != "posix":
@@ -303,6 +312,11 @@ a{color:inherit;text-decoration:underline} table{width:100%;border-collapse:coll
 th,td{text-align:left;padding:10px;border-bottom:1px solid #8885}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.85rem;max-height:360px;overflow:auto}
 .scroll{overflow:auto}.status{font-weight:650}.error{border-left:4px solid #c64d38;padding:12px}
+meter{display:block;width:100%;min-width:65px;height:14px;margin-top:6px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:12px;margin-bottom:14px}
+.stat{border:1px solid #8885;border-radius:8px;padding:12px}.stat strong{display:block;font-size:1.5rem}
+.status-note{padding:10px;border-left:3px solid #176b61;background:#8881}
+select,input{box-sizing:border-box;width:100%} label{min-width:0;max-width:100%}
 @media(max-width:650px){body{padding:12px}section{padding:12px}label{width:100%}table{font-size:.85rem}}
 """
 
@@ -349,16 +363,32 @@ class Handler(BaseHTTPRequestHandler):
     def dashboard(self):
         jobs = self.ws.history()
         active = self.ws.active
+        counts = (("Stored jobs", len(jobs)), ("Measured", sum(j["status"] in ("completed", "threshold_failed") for j in jobs)),
+                  ("Threshold failed", sum(j["status"] == "threshold_failed" for j in jobs)),
+                  ("Active", int(bool(active))))
+        stats = '<div class="stats">' + "".join(
+            '<div class="stat"><small>%s</small><strong>%s</strong></div>' % (esc(label), value)
+            for label, value in counts) + '</div>'
         options = "".join('<option value="%s">%s</option>' % (esc(name), esc(name))
                           for name in self.ws.scripts)
         run_options = "".join('<option value="%s">%s · %s</option>' %
                               (j["id"], esc(j["choice"]), esc(j["run_id"]))
                               for j in jobs if j.get("run_id") and
                               j["status"] in ("completed", "threshold_failed"))
-        rows = "".join('<tr><td><a href="/run?id=%s">%s</a></td><td>%s</td><td>%s</td></tr>' %
-                       (j["id"], esc(j["choice"]), esc(j["status"]),
-                        esc(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(j["started"]))))
-                       for j in jobs)
+        rows = []
+        for j in jobs:
+            accuracy = "—"
+            if j.get("run_id"):
+                try:
+                    value = self.ws.summary(j).get("metrics", {}).get("accuracy", {}).get("mean")
+                    if value is not None:
+                        accuracy = esc("%.6g" % value) + metric_meter("accuracy", value)
+                except (ValueError, OSError, TypeError, KeyError):
+                    accuracy = "Unavailable"
+            rows.append('<tr><td><a href="/run?id=%s">%s</a></td><td>%s</td><td>%s</td><td>%s</td></tr>' %
+                        (j["id"], esc(j["choice"]), esc(j["status"]), accuracy,
+                         esc(time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(j["started"])))))
+        rows = "".join(rows)
         if active:
             execution = '<p class="status">Running — waiting for actual engine output.</p><form action="/cancel" method="post">' + self.hidden() + '<button>Cancel evaluation</button></form>'
         else:
@@ -367,10 +397,10 @@ class Handler(BaseHTTPRequestHandler):
                 '<label>Timeout (seconds)<input type="number" name="timeout" min="1" max="300" value="60" required></label>' \
                 '<label>Minimum-mean metric (optional)<input name="metric" placeholder="accuracy"></label>' \
                 '<label>Minimum value<input name="minimum" type="number" step="any"></label><button>Run evaluation</button></form>'
-        self.page('<section><h2>Evaluation</h2>' + execution +
+        self.page(stats + '<section><h2>Evaluation</h2>' + execution +
                   '<p class="muted">Only scripts approved at launch can run. Engine output is buffered; no estimated progress.</p></section>'
-                  '<section><h2>Run history</h2><div class="scroll"><table><thead><tr><th>Evaluation</th><th>Status</th><th>Started (local)</th></tr></thead><tbody>' +
-                  (rows or '<tr><td colspan="3">No evaluations yet.</td></tr>') +
+                  '<section><h2>Run history</h2><div class="scroll"><table><thead><tr><th>Evaluation</th><th>Status</th><th>Accuracy</th><th>Started (local)</th></tr></thead><tbody>' +
+                  (rows or '<tr><td colspan="4">No evaluations yet.</td></tr>') +
                   '</tbody></table></div></section><section><h2>Compare measured runs</h2>'
                   '<form action="/compare" method="get"><label>Baseline<select required name="a">' +
                   run_options + '</select></label><label>Candidate<select required name="b">' +
@@ -381,8 +411,24 @@ class Handler(BaseHTTPRequestHandler):
         content = '<section><h2>' + esc(job["choice"]) + '</h2><p class="status">' + esc(job["status"]) + '</p>'
         if job.get("run_id"):
             summary = self.ws.summary(job)
-            rows = "".join('<tr><td>%s</td><td>%.6g</td><td>%.6g</td><td>%.6g</td><td>%s</td></tr>' %
-                           (esc(name), m["mean"], m["min"], m["max"], esc(m["count"]))
+            threshold = job.get("threshold")
+            if threshold:
+                name, minimum = threshold
+                actual = summary["metrics"].get(name, {}).get("mean")
+                if job["status"] == "evaluation_error":
+                    decision = "Evaluation error; acceptance not established."
+                elif actual is None:
+                    decision = "Threshold metric missing; acceptance failed."
+                else:
+                    decision = ("Minimum-mean threshold met." if actual >= minimum else "Minimum-mean threshold breached.")
+                content += '<p class="status-note">' + esc("%s Required %s ≥ %.6g; measured %s." %
+                    (decision, name, minimum, "unavailable" if actual is None else "%.6g" % actual)) + '</p>'
+            else:
+                content += '<p class="status-note">No acceptance threshold configured.</p>'
+            if summary.get("warnings"):
+                content += '<p class="error">Engine warnings are present. Review them before interpreting the result.</p>'
+            rows = "".join('<tr><td>%s</td><td>%.6g%s</td><td>%.6g</td><td>%.6g</td><td>%s</td></tr>' %
+                           (esc(name), m["mean"], metric_meter(name, m["mean"]), m["min"], m["max"], esc(m["count"]))
                            for name, m in summary["metrics"].items())
             content += '<div class="scroll"><table><tr><th>Metric</th><th>Mean</th><th>Min</th><th>Max</th><th>Samples</th></tr>' + rows + '</table></div>'
             content += '<p><a href="/export?id=' + jid + '">Download evidence ZIP</a></p>'
@@ -415,8 +461,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.show_run(query["id"][0])
             elif url.path == "/compare":
                 result = self.ws.compare(query["a"][0], query["b"][0])
-                rows = "".join('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>' %
-                               (esc(name), esc(m["base"]), esc(m["compare"]), esc(m["delta"]))
+                rows = "".join('<tr><td>%s</td><td>%s%s</td><td>%s%s</td><td>%s</td></tr>' %
+                               (esc(name), esc(m["base"]), metric_meter(name, m["base"]),
+                                esc(m["compare"]), metric_meter(name, m["compare"]), esc(m["delta"]))
                                for name, m in result["deltas"].items())
                 self.page('<section><h2>Comparison</h2><p>' + esc(result["methodology"]) +
                           '</p><p>Delta is candidate minus baseline, not a universal improvement score.</p>'
