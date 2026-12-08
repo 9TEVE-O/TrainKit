@@ -163,7 +163,8 @@ class Workspace:
             return job["id"]
 
     def _execute(self, job):
-        cmd = [sys.executable, "-c", "from trainkit.cli import main; main()",
+        cmd = [sys.executable, "-c",
+               "import sys; sys.path.pop(0); from trainkit.cli import main; main()",
                "run", "--script", job["script"], "--strict",
                "--timeout", str(job["timeout"]), "--output-dir", str(self.runs)]
         if job["args"]:
@@ -190,9 +191,10 @@ class Workspace:
                 try:
                     proc.wait(timeout=job["timeout"] + 10)
                 except subprocess.TimeoutExpired:
+                    job["status"] = "timeout"
+                finally:
                     self._kill(proc)
                     proc.wait()
-                    job["status"] = "timeout"
                 with self.lock:
                     if self.cancelled:
                         job["status"] = "cancelled"

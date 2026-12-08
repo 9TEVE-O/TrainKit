@@ -110,6 +110,61 @@ def test_timeout_cancel_and_script_identity(tmp_path):
         ws.close()
 
 
+def test_cli_bootstrap_ignores_project_module_and_keeps_project_cwd(tmp_path):
+    marker = tmp_path / "shadow-imported"
+    (tmp_path / "trainkit.py").write_text(
+        "from pathlib import Path\n"
+        "Path(%r).write_text('unexpected')\n" % str(marker)
+    )
+    script = tmp_path / "evaluation.py"
+    script.write_text(
+        "import json\n"
+        "import os\n"
+        "print(json.dumps({'id': 'cwd', 'metric': 'accuracy', "
+        "'value': int(os.getcwd() == %r)}))\n" % str(tmp_path)
+    )
+    ws = Workspace(tmp_path, {"evaluation": (script, "")})
+    try:
+        job = wait(ws, ws.start("evaluation", 10))
+        assert job["status"] == "completed", job
+        assert ws.summary(job)["metrics"]["accuracy"]["mean"] == 1
+        assert not marker.exists()
+    finally:
+        ws.close()
+
+
+def test_engine_timeout_cleans_up_worker_process_group(tmp_path):
+    started = tmp_path / "worker-started"
+    finished = tmp_path / "worker-finished"
+    script = tmp_path / "worker.py"
+    worker = (
+        "import pathlib,time\n"
+        "pathlib.Path(%r).touch()\n"
+        "time.sleep(1.5)\n"
+        "pathlib.Path(%r).touch()\n" % (str(started), str(finished))
+    )
+    script.write_text(
+        "import os,subprocess,sys,time\n"
+        "subprocess.Popen([sys.executable, '-c', %r], "
+        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+        "deadline = time.monotonic() + 1\n"
+        "while not os.path.exists(%r) and time.monotonic() < deadline:\n"
+        "    time.sleep(.01)\n"
+        "time.sleep(30)\n" % (worker, str(started))
+    )
+    ws = Workspace(tmp_path, {"worker": (script, "")})
+    try:
+        job = wait(ws, ws.start("worker", 1))
+        assert job["status"] == "evaluation_error", job
+        assert started.exists()
+        time.sleep(1.7)
+        assert not finished.exists()
+    finally:
+        if ws.active:
+            ws.cancel()
+        ws.close()
+
+
 def test_empty_metrics_are_inconclusive_even_with_threshold(tmp_path):
     empty = tmp_path / "empty.py"
     empty.write_text("# Successful execution without measurements\n")
