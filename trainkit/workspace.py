@@ -213,7 +213,7 @@ class Workspace:
                         job["run_id"] = rid
                         job["status"] = {0: "completed", 1: "threshold_failed",
                                          2: "evaluation_error"}.get(proc.returncode, "error")
-                        if proc.returncode == 0 and not summary.get("metrics"):
+                        if proc.returncode in (0, 1) and not summary.get("metrics"):
                             job["status"] = "inconclusive"
         except Exception as exc:
             job["status"] = "cancelled" if self.cancelled else "error"
@@ -265,6 +265,8 @@ class Workspace:
         if a == b or any(j["status"] not in ("completed", "threshold_failed") for j in (ja, jb)):
             raise ValueError("Choose two distinct measured runs.")
         sa, sb = self.summary(ja), self.summary(jb)
+        if not sa.get("metrics") or not sb.get("metrics"):
+            raise ValueError("Comparison requires measured metrics in both runs.")
         if sa.get("model_hash") != sb.get("model_hash"):
             raise ValueError("Different evaluation script identities; comparison blocked.")
         def sample_keys(j):

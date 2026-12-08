@@ -108,3 +108,26 @@ def test_timeout_cancel_and_script_identity(tmp_path):
         if ws.thread:
             ws.thread.join(15)
         ws.close()
+
+
+def test_empty_metrics_are_inconclusive_even_with_threshold(tmp_path):
+    empty = tmp_path / "empty.py"
+    empty.write_text("# Successful execution without measurements\n")
+    ws = Workspace(tmp_path, {"empty": (empty, "")})
+    try:
+        first = wait(ws, ws.start("empty", 10, "accuracy", "0.75"))
+        second = wait(ws, ws.start("empty", 10, "accuracy", "0.75"))
+        for job in (first, second):
+            assert job["status"] == "inconclusive"
+            assert job["exit_code"] == 1
+            assert not ws.summary(job)["metrics"]
+        with pytest.raises(ValueError):
+            ws.compare(first["id"], second["id"])
+        # Existing records from the previous preview may carry the old status.
+        for job in (first, second):
+            job["status"] = "threshold_failed"
+            ws.save(job)
+        with pytest.raises(ValueError, match="requires measured metrics"):
+            ws.compare(first["id"], second["id"])
+    finally:
+        ws.close()
