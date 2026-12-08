@@ -110,6 +110,107 @@ def test_timeout_cancel_and_script_identity(tmp_path):
         ws.close()
 
 
+def test_close_waits_for_inflight_start_and_worker(tmp_path, monkeypatch):
+    ws = Workspace(tmp_path, {"demo": (Path(demo.__file__), "")})
+    saving = threading.Event()
+    release_save = threading.Event()
+    worker_started = threading.Event()
+    release_worker = threading.Event()
+    cancelled = threading.Event()
+    close_started = threading.Event()
+    closed = threading.Event()
+    jobs = []
+    save = ws.save
+    execute = ws._execute
+    cancel = ws.cancel
+
+    def blocked_save(job):
+        if job["status"] == "running":
+            saving.set()
+            assert release_save.wait(5)
+        save(job)
+
+    def blocked_execute(job):
+        worker_started.set()
+        assert release_worker.wait(5)
+        execute(job)
+
+    def observed_cancel():
+        cancel()
+        cancelled.set()
+
+    def close():
+        close_started.set()
+        ws.close()
+        closed.set()
+
+    monkeypatch.setattr(ws, "save", blocked_save)
+    monkeypatch.setattr(ws, "_execute", blocked_execute)
+    monkeypatch.setattr(ws, "cancel", observed_cancel)
+    starter = threading.Thread(target=lambda: jobs.append(ws.start("demo", 10)))
+    closer = threading.Thread(target=close)
+    try:
+        starter.start()
+        assert saving.wait(5)
+        closer.start()
+        assert close_started.wait(5)
+        assert not closed.wait(.1)
+        with pytest.raises(ValueError, match="already"):
+            Workspace(tmp_path, {"demo": (Path(demo.__file__), "")})
+        release_save.set()
+        assert worker_started.wait(5)
+        assert cancelled.wait(5)
+        starter.join(5)
+        assert not starter.is_alive()
+        assert not closed.is_set()
+        with pytest.raises(ValueError, match="closed"):
+            ws.start("demo", 10)
+        with pytest.raises(ValueError, match="already"):
+            Workspace(tmp_path, {"demo": (Path(demo.__file__), "")})
+        release_worker.set()
+        closer.join(5)
+        assert not closer.is_alive()
+        assert closed.is_set()
+        assert ws.get(jobs[0])["status"] == "cancelled"
+        with pytest.raises(ValueError, match="closed"):
+            ws.start("demo", 10)
+        replacement = Workspace(tmp_path, {"demo": (Path(demo.__file__), "")})
+        replacement.close()
+    finally:
+        release_save.set()
+        release_worker.set()
+        starter.join(5)
+        if closer.ident is not None:
+            closer.join(5)
+        ws.close()
+
+
+def test_close_cancels_running_worker(tmp_path):
+    marker = tmp_path / "started"
+    script = tmp_path / "slow.py"
+    script.write_text(
+        "from pathlib import Path\n"
+        "import time\n"
+        "Path(%r).touch()\n"
+        "time.sleep(30)\n" % str(marker)
+    )
+    ws = Workspace(tmp_path, {"slow": (script, "")})
+    try:
+        jid = ws.start("slow", 15)
+        deadline = time.monotonic() + 10
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(.03)
+        assert marker.exists()
+        proc = ws.proc
+        assert proc is not None
+        ws.close()
+        assert proc.poll() is not None
+        assert not ws.thread.is_alive()
+        assert ws.get(jid)["status"] == "cancelled"
+    finally:
+        ws.close()
+
+
 def test_cli_bootstrap_ignores_project_module_and_keeps_project_cwd(tmp_path):
     marker = tmp_path / "shadow-imported"
     (tmp_path / "trainkit.py").write_text(

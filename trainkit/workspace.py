@@ -82,6 +82,7 @@ class Workspace:
         self.proc = None
         self.thread = None
         self.cancelled = False
+        self.closed = False
         self.token = secrets.token_urlsafe(32)
         lock_path = self.base / "instance.lock"
         fd = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -97,14 +98,15 @@ class Workspace:
                 self.save(job)
 
     def close(self):
-        if self.active:
-            try:
+        with self.lock:
+            self.closed = True
+            if self.active:
                 self.cancel()
-            except ValueError:
-                pass
-        if self.thread:
-            self.thread.join()
-        self.instance_lock.close()
+            thread = self.thread
+        if thread:
+            thread.join()
+        with self.lock:
+            self.instance_lock.close()
 
     def save(self, job):
         path = self.jobs / (job["id"] + ".json")
@@ -134,6 +136,8 @@ class Workspace:
 
     def start(self, choice, timeout, metric="", minimum=""):
         with self.lock:
+            if self.closed:
+                raise ValueError("Workspace is closed.")
             if self.active:
                 raise ValueError("An evaluation is already running.")
             if choice not in self.scripts:
