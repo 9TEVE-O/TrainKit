@@ -66,10 +66,12 @@ def main():
                 proc.send_signal(signal.SIGINT)
                 try:
                     proc.wait(timeout=15)
-                except subprocess.TimeoutExpired:
+                except subprocess.TimeoutExpired as exc:
                     proc.kill()
                     proc.wait()
-    print("Browser acceptance and five screenshots completed.")
+                    raise AssertionError("Workspace shutdown timed out; forced termination required.") from exc
+            assert proc.returncode == 0, f"Workspace exited with status {proc.returncode}"
+    print("Browser acceptance and five screenshots completed; workspace exited successfully.")
 
 
 if __name__ == "__main__":
