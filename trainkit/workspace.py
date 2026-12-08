@@ -340,7 +340,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
-        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
         if filename:
             self.send_header("Content-Disposition", 'attachment; filename="%s"' % filename)
@@ -363,8 +363,9 @@ class Handler(BaseHTTPRequestHandler):
         return '<input type="hidden" name="token" value="' + esc(self.ws.token) + '">'
 
     def dashboard(self):
-        jobs = self.ws.history()
-        active = self.ws.active
+        with self.ws.lock:
+            jobs = self.ws.history()
+            active = self.ws.active
         counts = (("Stored jobs", len(jobs)), ("Measured", sum(j["status"] in ("completed", "threshold_failed") for j in jobs)),
                   ("Threshold failed", sum(j["status"] == "threshold_failed" for j in jobs)),
                   ("Active", int(bool(active))))
