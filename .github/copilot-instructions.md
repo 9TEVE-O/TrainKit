@@ -1,5 +1,11 @@
 # Copilot Instructions - TrainKit
 
+## Pull request review
+- Review only: do not edit, push, approve or merge. Compare the exact PR head and base, inspect changed call sites and check the governing docs.
+- Prioritise concrete regressions: CLI output and exit codes, artefact completeness, repeat-run results, error handling and Python compatibility. Separate defects from suggestions.
+- For each finding, give severity, file and line, a trigger, what the user would observe, and a focused test or correction. If you did not run a check, say so.
+- For follow-up work, select the closest profile in `.github/skills/trainkit-review/SKILL.md`, explain the scope and evidence, and wait for owner approval before edits. Existing commit, push and release rules still apply.
+
 ## Project overview
 I am Subzteveø, an independent developer building TrainKit,
 a local-first CLI tool for ML model regression testing, and
